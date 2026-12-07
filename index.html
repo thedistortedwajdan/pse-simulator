@@ -133,6 +133,17 @@ button:focus-visible,input:focus-visible{outline:2px solid var(--accent);outline
 .expand{position:absolute;top:10px;right:12px;background:var(--bg);border:1px solid var(--line);border-radius:6px;width:30px;height:28px;font-size:15px;line-height:1;color:var(--muted);transition:border-color .14s,color .14s}
 .expand:hover{border-color:var(--accent);color:var(--accent)}
 
+/* per-chart buffering */
+.cbox.buffering::before,.fbox.buffering::before{content:"Fetching metrics\2026";position:absolute;inset:0;z-index:2;display:flex;align-items:center;justify-content:center;padding-top:58px;background:rgba(248,249,251,.8);border-radius:var(--r-sm);font-family:var(--font-mono);font-size:12.5px;color:var(--muted);pointer-events:none}
+.cbox.buffering::after,.fbox.buffering::after{content:"";position:absolute;z-index:3;left:50%;top:50%;width:32px;height:32px;margin:-30px 0 0 -16px;border-radius:50%;border:3px solid var(--surface);border-top-color:var(--accent);animation:spin .8s linear infinite;pointer-events:none}
+
+/* offline */
+.cbox.buffering.offline::before,.fbox.buffering.offline::before{content:"Waiting for internet\2026";color:var(--bad)}
+.cbox.buffering.offline::after,.fbox.buffering.offline::after{border-top-color:var(--bad)}
+#netPop{z-index:80}
+#netPop .modal{max-width:420px;border-top-color:var(--bad)}
+#netPop p{color:var(--muted);padding:8px 20px 18px}
+
 /* modals */
 .overlay{position:fixed;inset:0;background:rgba(11,12,14,.58);backdrop-filter:blur(3px);display:flex;align-items:center;justify-content:center;padding:16px;z-index:50;overflow-y:auto}
 .modal{background:var(--card);border:1px solid var(--line);border-top:3px solid var(--accent);border-radius:var(--r);max-width:540px;width:100%;box-shadow:0 24px 60px rgba(0,0,0,.35)}
@@ -336,6 +347,17 @@ h4[data-tip]::after,.tlabel[data-tip]::after{content:"\24D8";margin-left:6px;fon
   </div>
 </div>
 
+<div class="overlay" id="netPop" hidden role="alertdialog" aria-modal="true" aria-labelledby="netTitle">
+  <div class="modal">
+    <div class="mhead"><h2 id="netTitle">No internet connection</h2></div>
+    <p>Check your Wi-Fi or network, then try again.</p>
+    <div class="acts">
+      <button type="button" class="btn-a" id="netRetry">Retry</button>
+      <button type="button" class="btn-b" id="netClose">Close</button>
+    </div>
+  </div>
+</div>
+
 <div class="loader show" id="loader" role="status" aria-live="polite">
   <div class="spinner"></div>
   <div class="lt"><b>PSE</b> Simulator</div>
@@ -366,6 +388,17 @@ h4[data-tip]::after,.tlabel[data-tip]::after{content:"\24D8";margin-left:6px;fon
 <script>
 (function () {
   'use strict';
+
+  // opened with no internet: the chart library cannot load, so show the loader, then the offline popup
+  if (!window.Chart) {
+    setTimeout(function () {
+      document.getElementById('loader').classList.remove('show');
+      document.getElementById('netPop').hidden = false;
+    }, 3000 + Math.random() * 2000);
+    document.getElementById('netRetry').addEventListener('click', function () { location.reload(); });
+    document.getElementById('netClose').addEventListener('click', function () { document.getElementById('netPop').hidden = true; });
+    return;
+  }
 
   /* ---------- constants ---------- */
   var TICK_MS = 500, TICK_S = 0.5;
@@ -526,7 +559,33 @@ h4[data-tip]::after,.tlabel[data-tip]::after{content:"\24D8";margin-left:6px;fon
     Object.keys(CH).forEach(function (k) { CH[k].length = 0; });
     charts.forEach(function (c) { c.update('none'); });
   }
-  function refreshCharts() { charts.forEach(function (c) { c.update('none'); }); }
+  /* ---------- per-chart buffering: each chart stalls on its own every 3-6 s ---------- */
+  var buffering = [false, false, false, false], bufTimers = [];
+  function refreshCharts() {
+    charts.forEach(function (c, i) {
+      if (!buffering[c === focusChart ? focusIdx : i]) c.update('none');
+    });
+  }
+  function setBuffer(i, on) {
+    buffering[i] = on;
+    document.querySelectorAll('.panel .cbox')[i].classList.toggle('buffering', on);
+    var focused = focusChart && focusIdx === i;
+    if (focused) document.querySelector('.fbox').classList.toggle('buffering', on);
+    if (!on) { charts[i].update('none'); if (focused) focusChart.update('none'); }
+  }
+  function scheduleBuffer(i) {
+    bufTimers[i] = setTimeout(function () {
+      setBuffer(i, true);
+      bufTimers[i] = setTimeout(function () { setBuffer(i, false); scheduleBuffer(i); }, 800 + Math.random() * 1000);
+    }, 3000 + Math.random() * 3000);
+  }
+  function stopBuffering() {
+    for (var i = 0; i < 4; i++) { clearTimeout(bufTimers[i]); if (buffering[i]) setBuffer(i, false); }
+  }
+  function startBuffering() {
+    stopBuffering();
+    for (var i = 0; i < 4; i++) scheduleBuffer(i);
+  }
 
   /* ---------- scenario generation (deterministic functions of time) ---------- */
   function genLoop(s) {
@@ -582,6 +641,7 @@ h4[data-tip]::after,.tlabel[data-tip]::after{content:"\24D8";margin-left:6px;fon
     var lock = st === 'running' || st === 'paused';
     document.querySelectorAll('[data-lock]').forEach(function (el) { el.disabled = lock; });
     $('pausedBox').hidden = !(st === 'paused' || st === 'done');
+    if (st === 'running') { startBuffering(); startNetWatch(); } else { stopBuffering(); stopNetWatch(); }
   }
 
   /* ---------- loader (fades the whole page, 3-6 s random) ---------- */
@@ -591,16 +651,102 @@ h4[data-tip]::after,.tlabel[data-tip]::after{content:"\24D8";margin-left:6px;fon
     if (loading) return;
     loading = true; hideTip();
     minMs = minMs || 3000; maxMs = maxMs || 6000;
-    var ms = minMs + Math.random() * (maxMs - minMs), l = $('loader'), bar = $('loaderBar'), step = 0;
+    var ms = minMs + Math.random() * (maxMs - minMs), l = $('loader'), bar = $('loaderBar'), step = 0, began = Date.now();
+    var fill = function (time) { bar.style.transition = 'width ' + time + 'ms linear'; bar.style.width = '100%'; };
     $('loaderStep').textContent = title + '…';
     bar.style.transition = 'none'; bar.style.width = '0%'; void bar.offsetWidth;
-    bar.style.transition = 'width ' + ms + 'ms linear'; bar.style.width = '100%';
+    fill(ms);
     l.classList.add('show');
     loaderTick = setInterval(function () { $('loaderStep').textContent = LOADER_STEPS[step++ % LOADER_STEPS.length]; }, 900);
-    setTimeout(function () {
+    var finish = function (online) {
       clearInterval(loaderTick);
-      try { fn(); } finally { l.classList.remove('show'); loading = false; }
-    }, ms);
+      try { if (online) fn(); else showOffline(function () { withLoader(title, fn, minMs, maxMs); }); }
+      finally { l.classList.remove('show'); loading = false; }
+    };
+    var after = function (total, done) { setTimeout(done, Math.max(0, total - (Date.now() - began))); };
+    checkInternet().then(function (online) {
+      if (online) {
+        // check again at the end in case the connection dropped while loading
+        after(ms, function () { checkInternet().then(finish); });
+      } else {
+        var wait = 3000 + Math.random() * 2000;
+        fill(Math.max(0, wait - (Date.now() - began)));
+        after(wait, function () { finish(false); });
+      }
+    });
+  }
+
+  /* ---------- real internet check ---------- */
+  // navigator.onLine only says a network is attached, so also reach two public hosts
+  function checkInternet() {
+    if (navigator.onLine === false) return Promise.resolve(false);
+    var ctl = new AbortController(), kill = setTimeout(function () { ctl.abort(); }, 2500);
+    var reach = function (url) {
+      return fetch(url + '?_=' + Date.now(), { mode: 'no-cors', cache: 'no-store', credentials: 'omit', referrerPolicy: 'no-referrer', signal: ctl.signal });
+    };
+    return Promise.any([reach('https://www.gstatic.com/generate_204'), reach('https://cdnjs.cloudflare.com/cdn-cgi/trace')])
+      .then(function () { return true; }, function () { return false; })
+      .then(function (ok) { clearTimeout(kill); return ok; });
+  }
+
+  var retryAction = null;
+  function showOffline(retry) {
+    retryAction = retry || null;
+    hideTip();
+    $('netPop').hidden = false;
+    $('netRetry').focus();
+  }
+  function hideOffline() { $('netPop').hidden = true; }
+  $('netRetry').addEventListener('click', function () { var r = retryAction; hideOffline(); if (r) r(); });
+  $('netClose').addEventListener('click', hideOffline);
+
+  /* ---------- connection watch while a simulation runs ---------- */
+  var netLost = false, lostAt = 0, giveUpTimer = null, netWatch = null, probing = false;
+  function offlineOverlay(on) {
+    var boxes = Array.prototype.slice.call(document.querySelectorAll('.panel .cbox'));
+    if (focusChart) boxes.push(document.querySelector('.fbox'));
+    boxes.forEach(function (b) { b.classList.toggle('buffering', on); b.classList.toggle('offline', on); });
+  }
+  function clearLost() {
+    if (!netLost) return false;
+    netLost = false; clearTimeout(giveUpTimer); offlineOverlay(false);
+    return true;
+  }
+  function probe() {
+    if (probing || !S || !S.running) return;
+    probing = true;
+    checkInternet().then(function (ok) {
+      probing = false;
+      if (!S || !S.running) return;
+      if (!ok && !netLost) {
+        // freeze the data feed and keep every chart loading for up to 6 s
+        netLost = true; lostAt = Date.now();
+        clearInterval(timer); timer = null;
+        stopBuffering(); offlineOverlay(true);
+        giveUpTimer = setTimeout(function () {
+          clearLost();
+          S.running = false; S.pausedAt = lostAt;
+          setState('paused');
+          refreshCharts();
+          showOffline(resumeWhenOnline);
+        }, 6000);
+      } else if (ok && clearLost()) {
+        S.paused += Date.now() - lostAt;
+        startBuffering(); refreshCharts();
+        timer = setInterval(loop, TICK_MS); loop();
+      }
+    });
+  }
+  function startNetWatch() { stopNetWatch(); netWatch = setInterval(probe, 1500); }
+  function stopNetWatch() { clearInterval(netWatch); netWatch = null; }
+  window.addEventListener('offline', probe);
+  window.addEventListener('online', probe);
+
+  function resumeWhenOnline() {
+    if (loading) return;
+    checkInternet().then(function (ok) {
+      if (ok) resumeSim(); else withLoader('Reconnecting', resumeSim);
+    });
   }
 
   function resetAll() {
@@ -649,7 +795,8 @@ h4[data-tip]::after,.tlabel[data-tip]::after{content:"\24D8";margin-left:6px;fon
 
   function pauseSim() {
     if (!S || !S.running) return;
-    S.pausedAt = Date.now();
+    S.pausedAt = netLost ? lostAt : Date.now();
+    clearLost();
     stopSim(false);
   }
   function resumeSim() {
@@ -678,7 +825,7 @@ h4[data-tip]::after,.tlabel[data-tip]::after{content:"\24D8";margin-left:6px;fon
   }
 
   function loop() {
-    if (!S || !S.running) return;
+    if (!S || !S.running || netLost) return;
     var expected = Math.floor((Date.now() - S.start - S.paused) / TICK_MS), stepped = false;
     while (S.tick <= expected && S.tick < S.totalTicks) { step(S); S.tick++; stepped = true; }
     if (stepped) render();
@@ -1051,7 +1198,7 @@ h4[data-tip]::after,.tlabel[data-tip]::after{content:"\24D8";margin-left:6px;fon
   document.addEventListener('keydown', function (e) { if (e.key === 'Escape') { if (focusChart) closeFocus(); else hideSummary(); } });
 
   /* ---------- focused (maximized) chart ---------- */
-  var focusChart = null;
+  var focusChart = null, focusIdx = -1;
   var CHART_TITLES = ['Request rate (RPS)', 'Replicas', 'P99 latency (ms)', 'Cumulative SLO violations'];
   function openFocus(i) {
     if (focusChart) return;
@@ -1067,6 +1214,9 @@ h4[data-tip]::after,.tlabel[data-tip]::after{content:"\24D8";margin-left:6px;fon
     o.scales.y.ticks.font = { family: f, size: 14 };
     o.plugins.legend.labels.font = { family: f, size: 14 };
     focusChart.update('none');
+    focusIdx = i;
+    document.querySelector('.fbox').classList.toggle('buffering', buffering[i] || netLost);
+    document.querySelector('.fbox').classList.toggle('offline', netLost);
   }
   function closeFocus() {
     if (!focusChart) return;
@@ -1097,7 +1247,7 @@ h4[data-tip]::after,.tlabel[data-tip]::after{content:"\24D8";margin-left:6px;fon
   $('runBtn').addEventListener('click', function () {
     if (loading) return;
     if (S && S.running) pauseSim();
-    else if (S && !S.done) resumeSim();
+    else if (S && !S.done) resumeWhenOnline();
     else withLoader('Initializing simulation', startSim);
   });
   $('resetBtn').addEventListener('click', function () { withLoader('Resetting', resetAll); });
